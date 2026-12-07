@@ -6,7 +6,7 @@
   <title>Namaste Chat</title>
   <meta name="theme-color" content="#202c33" />
 <link rel="manifest" href="manifest.json" />
-<link rel="icon" href="icon.svg" type="image/svg+xml" />
+<link rel="icon" href="icon-192.png" type="image/png" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
@@ -770,12 +770,7 @@
     </div>
   </div>
 
-  <!-- Active Call Screen -->
-  <div id="call-screen">
-    <video id="remote-video" autoplay playsinline></video>
-    <audio id="remote-audio" autoplay playsinline></audio>
-    <video id="local-video" autoplay playsinline muted></video>
-
+  
     <!-- Floating Mini-Call Pill -->
   <div id="mini-call-bar">
     <span id="mini-call-info">User</span>
@@ -796,11 +791,7 @@
       <button id="data-saver-btn" type="button">Data Saver: ON (~24 kbps)</button>
     </div>
 
-    <div class="call-top-bar">
-      <div id="call-peer-name">User</div>
-      <div id="call-status-text">Calling...</div>
-      <button id="data-saver-btn" type="button">Data Saver: ON (~24 kbps)</button>
-    </div>
+    
 
     <div id="audio-avatar-box">
       <div id="call-avatar-letter">U</div>

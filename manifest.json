@@ -1,17 +1,23 @@
 {
   "name": "Namaste Chat",
   "short_name": "Namaste",
-  "start_url": "./",
-  "scope": "./",
+  "start_url": "/namaste/",
+  "scope": "/namaste/",
   "display": "standalone",
   "background_color": "#0b141a",
   "theme_color": "#202c33",
   "icons": [
     {
-      "src": "icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
     }
   ]
 }
