@@ -169,7 +169,20 @@
       min-width: 0;
       flex: 1;
     }
-    .chat-name { font-size: 15px; font-weight: 500; }
+    .chat-name {
+      font-size: 15px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .online-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #00a884;
+      display: inline-block;
+    }
     .chat-sub {
       font-size: 12px;
       color: #8696a0;
@@ -207,7 +220,7 @@
       justify-content: space-between;
       gap: 12px;
       border-bottom: 1px solid #2a3942;
-      min-height: 56px;
+      min-height: 58px;
     }
     .header-left {
       display: flex;
@@ -223,12 +236,18 @@
       font-size: 20px;
       cursor: pointer;
     }
+    .title-wrap { min-width: 0; }
     #active-chat-title {
       font-size: 16px;
       font-weight: 600;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+    #active-chat-status {
+      font-size: 11px;
+      color: #8696a0;
+      margin-top: 1px;
     }
     #call-actions {
       display: none;
@@ -323,10 +342,7 @@
       padding: 0 2px;
       opacity: 0.75;
     }
-    .del-btn:hover {
-      color: #ff6b6b;
-      opacity: 1;
-    }
+    .del-btn:hover { color: #ff6b6b; opacity: 1; }
 
     /* Image Preview Bar */
     #preview-bar {
@@ -432,14 +448,12 @@
       border-radius: 50%;
       font-size: 20px;
       cursor: pointer;
-    }
-
-    /* Incoming Call Popup */
+    }/* Incoming Call Popup */
     #incoming-modal {
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(11, 20, 26, 0.92);
+      background: rgba(11, 20, 26, 0.94);
       z-index: 1000;
       align-items: center;
       justify-content: center;
@@ -664,7 +678,10 @@
       <div class="chat-header">
         <div class="header-left">
           <button id="back-btn" type="button">&#8592;</button>
-          <div id="active-chat-title">Group Chat (All)</div>
+          <div class="title-wrap">
+            <div id="active-chat-title">Group Chat (All)</div>
+            <div id="active-chat-status"></div>
+          </div>
         </div>
         <div id="call-actions">
           <button id="audio-call-btn" class="call-icon-btn" type="button" title="Audio Call">&#128222;</button>
@@ -713,6 +730,7 @@
   <!-- Active Call Screen -->
   <div id="call-screen">
     <video id="remote-video" autoplay playsinline></video>
+    <audio id="remote-audio" autoplay playsinline></audio>
     <video id="local-video" autoplay playsinline muted></video>
 
     <div class="call-top-bar">
@@ -736,7 +754,6 @@
   <script>
     const SUPABASE_URL = 'https://pgdxkujvgednfjfwtfie.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_d3ckCWNk0VqSyUxBtKBVuw_deMSrsLT';
-
     const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
     const authScreen = document.getElementById('auth-screen');
@@ -757,6 +774,7 @@
     const newChatForm = document.getElementById('new-chat-form');
     const newChatInput = document.getElementById('new-chat-input');
     const activeTitleEl = document.getElementById('active-chat-title');
+    const activeChatStatusEl = document.getElementById('active-chat-status');
     const backBtn = document.getElementById('back-btn');
 
     const callActionsEl = document.getElementById('call-actions');
@@ -774,7 +792,6 @@
     const modalImg = document.getElementById('modal-img');
     const closeModalBtn = document.getElementById('close-modal-btn');
 
-    // Call UI elements
     const incomingModal = document.getElementById('incoming-modal');
     const incAvatar = document.getElementById('inc-avatar');
     const incCallerName = document.getElementById('inc-caller-name');
@@ -784,6 +801,7 @@
 
     const callScreen = document.getElementById('call-screen');
     const remoteVideo = document.getElementById('remote-video');
+    const remoteAudio = document.getElementById('remote-audio');
     const localVideo = document.getElementById('local-video');
     const callPeerName = document.getElementById('call-peer-name');
     const callStatusText = document.getElementById('call-status-text');
@@ -798,17 +816,20 @@
     let username = localStorage.getItem('chat_username') || '';
     let allMessages = [];
     let registeredUsers = [];
+    let userLastSeenMap = {};
+    let onlineUsers = new Set();
     let customContacts = JSON.parse(localStorage.getItem('chat_contacts') || '[]');
     let activeChat = 'All';
     let channelStarted = false;
     let selectedFile = null;
 
-    // WebRTC Call State
+    // WebRTC & Presence State
     let callChannel = null;
     let pc = null;
     let localStream = null;
     let remoteStream = null;
     let inCall = false;
+    let isRinging = false;
     let callPeer = '';
     let isVideoCall = false;
     let isMuted = false;
@@ -821,8 +842,14 @@
     let callSeconds = 0;
     let ringInterval = null;
     let ringTimeout = null;
+    let offerRepeatInterval = null;
+    let currentCallId = null;
+    let activeCallNotif = null;
+    let sharedAudioCtx = null;
+    let lastSeenInterval = null;
 
     const rtcConfig = {
+      iceCandidatePoolSize: 10,
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
@@ -832,7 +859,12 @@
           credential: 'openrelayproject'
         },
         {
-          urls: 'turn:openrelay.metered.ca:443',
+          urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        },
+        {
+          urls: 'turns:openrelay.metered.ca:443',
           username: 'openrelayproject',
           credential: 'openrelayproject'
         }
@@ -852,6 +884,11 @@
       loadUsers();
       loadMessages();
       setupRealtime();
+      updateMyLastSeen();
+      if (lastSeenInterval) clearInterval(lastSeenInterval);
+      lastSeenInterval = setInterval(function() {
+        if (!document.hidden && username) updateMyLastSeen();
+      }, 30000);
     }
 
     authForm.addEventListener('submit', async function(e) {
@@ -916,6 +953,7 @@
     });
 
     logoutBtn.addEventListener('click', function() {
+      updateMyLastSeen();
       if (inCall) endCall(true);
       localStorage.removeItem('chat_username');
       username = '';
@@ -955,9 +993,7 @@
       imgModal.style.display = 'none';
     });
     imgModal.addEventListener('click', function(e) {
-      if (e.target === imgModal) {
-        imgModal.style.display = 'none';
-      }
+      if (e.target === imgModal) imgModal.style.display = 'none';
     });
 
     function compressImage(file) {
@@ -970,7 +1006,6 @@
             let width = img.width;
             let height = img.height;
             const maxSide = 1024;
-
             if (width > maxSide || height > maxSide) {
               if (width > height) {
                 height = Math.round((height * maxSide) / width);
@@ -980,12 +1015,10 @@
                 height = maxSide;
               }
             }
-
             canvas.width = width;
             canvas.height = height;
             const ctx = canvas.getContext('2d');
             ctx.drawImage(img, 0, 0, width, height);
-
             canvas.toBlob(function(blob) {
               if (blob) resolve(blob);
               else reject(new Error('Image compress failed'));
@@ -1003,7 +1036,6 @@
       e.preventDefault();
       const target = newChatInput.value.trim();
       if (!target || target === username) return;
-
       if (customContacts.indexOf(target) === -1) {
         customContacts.push(target);
         localStorage.setItem('chat_contacts', JSON.stringify(customContacts));
@@ -1017,10 +1049,42 @@
       activeTitleEl.textContent = chatName === 'All' ? 'Group Chat (All)' : chatName;
       callActionsEl.style.display = chatName === 'All' ? 'none' : 'flex';
       document.body.classList.add('chat-open');
+      updateActiveChatOnlineUI();
       renderAll();
       markActiveChatAsSeen();
       msgInput.focus();
-    }function getChatPartners() {
+    }function formatLastSeen(isoStr) {
+      if (!isoStr) return 'Offline';
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return 'Offline';
+      const now = new Date();
+      const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const isToday = d.toDateString() === now.toDateString();
+      if (isToday) {
+        return 'Last seen today at ' + timeStr;
+      }
+      const dateStr = d.toLocaleDateString([], { day: '2-digit', month: 'short' });
+      return 'Last seen ' + dateStr + ' at ' + timeStr;
+    }
+
+    function updateActiveChatOnlineUI() {
+      if (!activeChatStatusEl) return;
+      if (activeChat === 'All') {
+        activeChatStatusEl.textContent = 'Sabke liye common group';
+        activeChatStatusEl.style.color = '#8696a0';
+        return;
+      }
+      const key = activeChat.toLowerCase();
+      if (onlineUsers.has(key)) {
+        activeChatStatusEl.textContent = '● Online';
+        activeChatStatusEl.style.color = '#00a884';
+      } else {
+        activeChatStatusEl.textContent = formatLastSeen(userLastSeenMap[key]);
+        activeChatStatusEl.style.color = '#8696a0';
+      }
+    }
+
+    function getChatPartners() {
       const set = new Set(customContacts);
       registeredUsers.forEach(function(u) {
         if (u !== username) set.add(u);
@@ -1071,6 +1135,12 @@
         title.className = 'chat-name';
         title.textContent = partner === 'All' ? 'Group Chat (All)' : partner;
 
+        if (partner !== 'All' && onlineUsers.has(partner.toLowerCase())) {
+          const dot = document.createElement('span');
+          dot.className = 'online-dot';
+          title.appendChild(dot);
+        }
+
         const sub = document.createElement('div');
         sub.className = 'chat-sub';
         sub.textContent = getLastMessageText(partner);
@@ -1097,9 +1167,7 @@
     function getFilteredMessages() {
       return allMessages.filter(function(m) {
         const rec = m.receiver || 'All';
-        if (activeChat === 'All') {
-          return rec === 'All';
-        }
+        if (activeChat === 'All') return rec === 'All';
         return (
           (m.sender === username && rec === activeChat) ||
           (m.sender === activeChat && rec === username)
@@ -1111,9 +1179,7 @@
       const ok = confirm('Ye message sabke liye delete karein?');
       if (!ok) return;
 
-      allMessages = allMessages.filter(function(m) {
-        return m.id !== msg.id;
-      });
+      allMessages = allMessages.filter(function(m) { return m.id !== msg.id; });
       renderAll();
 
       const { error } = await db.from('messages').delete().eq('id', msg.id);
@@ -1197,9 +1263,7 @@
           delBtn.className = 'del-btn';
           delBtn.title = 'Delete message';
           delBtn.innerHTML = '&#128465;';
-          delBtn.addEventListener('click', function() {
-            deleteMessage(msg);
-          });
+          delBtn.addEventListener('click', function() { deleteMessage(msg); });
           metaEl.appendChild(delBtn);
         }
 
@@ -1231,17 +1295,23 @@
       });
       renderChatList();
 
-      await db
-        .from('messages')
-        .update({ status: 'seen' })
-        .in('id', unreadIds);
+      await db.from('messages').update({ status: 'seen' }).in('id', unreadIds);
     }
 
     async function loadUsers() {
-      const { data } = await db.from('app_users').select('username');
-      if (data) {
-        registeredUsers = data.map(function(u) { return u.username; });
+      let res = await db.from('app_users').select('username, last_seen');
+      if (res.error) {
+        res = await db.from('app_users').select('username');
+      }
+      if (res.data) {
+        registeredUsers = res.data.map(function(u) {
+          if (u.last_seen) {
+            userLastSeenMap[u.username.toLowerCase()] = u.last_seen;
+          }
+          return u.username;
+        });
         renderChatList();
+        updateActiveChatOnlineUI();
       }
     }
 
@@ -1261,31 +1331,102 @@
       markActiveChatAsSeen();
     }
 
-    // ================= WEBRTC CALLING ENGINE (LOW DATA) =================
+    // ================= AUDIO, RINGTONE & LOW-DATA HELPERS =================
 
-    function playRingBeep() {
+    function unlockAudio() {
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
+        if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+        if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
+      } catch (e) {}
+    }
+    document.addEventListener('touchstart', unlockAudio, { passive: true });
+    document.addEventListener('click', unlockAudio, { passive: true });
+
+    function requestCallNotifPermission() {
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission().catch(function() {});
+      }
+    }
+
+    function triggerIncomingAlert(callerName, isVid) {
+      if ('vibrate' in navigator) {
+        navigator.vibrate([500, 250, 500, 250, 500]);
+      }
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try {
+          if (activeCallNotif) activeCallNotif.close();
+          activeCallNotif = new Notification('Namaste: ' + callerName, {
+            body: isVid ? 'Incoming Video Call...' : 'Incoming Audio Call...',
+            tag: 'namaste-call-alert',
+            requireInteraction: true
+          });
+          activeCallNotif.onclick = function() {
+            window.focus();
+            this.close();
+          };
+        } catch (e) {}
+      }
+    }
+
+    function clearIncomingAlert() {
+      if ('vibrate' in navigator) navigator.vibrate(0);
+      if (activeCallNotif) {
+        try { activeCallNotif.close(); } catch (e) {}
+        activeCallNotif = null;
+      }
+    }
+
+    function playIncomingRingBeep() {
+      try {
+        unlockAudio();
+        if (!sharedAudioCtx) return;
+        const now = sharedAudioCtx.currentTime;
+        const osc = sharedAudioCtx.createOscillator();
+        const gain = sharedAudioCtx.createGain();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(520, ctx.currentTime);
-        osc.frequency.setValueAtTime(660, ctx.currentTime + 0.18);
-        gain.gain.setValueAtTime(0.12, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+        osc.frequency.setValueAtTime(580, now);
+        osc.frequency.setValueAtTime(740, now + 0.16);
+        osc.frequency.setValueAtTime(580, now + 0.32);
+        osc.frequency.setValueAtTime(740, now + 0.48);
+        gain.gain.setValueAtTime(0.2, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
         osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.45);
+        gain.connect(sharedAudioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.7);
       } catch (e) {}
     }
 
-    function startRingingSound() {
+    function playOutgoingRingbackBeep() {
+      try {
+        unlockAudio();
+        if (!sharedAudioCtx) return;
+        const now = sharedAudioCtx.currentTime;
+        const osc = sharedAudioCtx.createOscillator();
+        const gain = sharedAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(440, now);
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+        osc.connect(gain);
+        gain.connect(sharedAudioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.85);
+      } catch (e) {}
+    }
+
+    function startIncomingRingtone() {
       stopRingingSound();
-      playRingBeep();
-      ringInterval = setInterval(playRingBeep, 2400);
+      playIncomingRingBeep();
+      ringInterval = setInterval(playIncomingRingBeep, 2000);
+    }
+
+    function startOutgoingRingback() {
+      stopRingingSound();
+      playOutgoingRingbackBeep();
+      ringInterval = setInterval(playOutgoingRingbackBeep, 2800);
     }
 
     function stopRingingSound() {
@@ -1340,13 +1481,10 @@
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-          sampleRate: 16000
+          autoGainControl: true
         },
         video: false
       };
-
       if (withVideo) {
         constraints.video = {
           facingMode: facingMode,
@@ -1356,9 +1494,8 @@
         };
       }
       return constraints;
-    }
-
-    function startCallTimer() {
+    }function startCallTimer() {
+      stopRingingSound();
       if (callTimerInterval) clearInterval(callTimerInterval);
       callSeconds = 0;
       callTimerInterval = setInterval(function() {
@@ -1382,6 +1519,7 @@
       const peer = new RTCPeerConnection(rtcConfig);
       remoteStream = new MediaStream();
       remoteVideo.srcObject = remoteStream;
+      remoteAudio.srcObject = remoteStream;
 
       peer.onicecandidate = function(event) {
         if (event.candidate) {
@@ -1395,15 +1533,27 @@
       };
 
       peer.ontrack = function(event) {
-        event.streams[0].getTracks().forEach(function(track) {
-          remoteStream.addTrack(track);
-        });
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach(function(t) {
+            if (!remoteStream.getTracks().some(function(rt) { return rt.id === t.id; })) {
+              remoteStream.addTrack(t);
+            }
+          });
+        } else if (event.track) {
+          remoteStream.addTrack(event.track);
+        }
         remoteVideo.srcObject = remoteStream;
+        remoteAudio.srcObject = remoteStream;
+        remoteAudio.muted = false;
+        remoteAudio.volume = 1.0;
+        remoteAudio.play().catch(function() {});
+        remoteVideo.play().catch(function() {});
       };
 
       peer.onconnectionstatechange = function() {
         if (peer.connectionState === 'connected') {
           if (ringTimeout) clearTimeout(ringTimeout);
+          if (offerRepeatInterval) clearInterval(offerRepeatInterval);
           applyLowDataBitrate();
           startCallTimer();
         } else if (
@@ -1416,7 +1566,9 @@
       };
 
       return peer;
-    }async function flushPendingCandidates() {
+    }
+
+    async function flushPendingCandidates() {
       if (!pc || !pc.remoteDescription) return;
       while (pendingCandidates.length > 0) {
         const cand = pendingCandidates.shift();
@@ -1435,6 +1587,9 @@
       muteBtn.classList.remove('active-off');
       camToggleBtn.classList.remove('active-off');
 
+      remoteAudio.muted = false;
+      remoteAudio.play().catch(function() {});
+
       if (withVideo) {
         remoteVideo.style.display = 'block';
         localVideo.style.display = 'block';
@@ -1442,7 +1597,7 @@
         camToggleBtn.style.display = 'flex';
         flipCamBtn.style.display = 'flex';
       } else {
-        remoteVideo.style.display = 'block';
+        remoteVideo.style.display = 'none';
         localVideo.style.display = 'none';
         audioAvatarBox.style.display = 'block';
         camToggleBtn.style.display = 'none';
@@ -1455,22 +1610,32 @@
 
     async function startCall(withVideo) {
       if (activeChat === 'All' || inCall) return;
+      unlockAudio();
+      requestCallNotifPermission();
+
+      if (!callChannel || callChannel.state !== 'joined') {
+        initCallChannel(true);
+      }
+
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        alert('Call ke liye site ko Live Server (http://127.0.0.1) ya GitHub Pages (https://) par kholein.');
+        alert('Call ke liye site ko HTTPS link par kholein.');
         return;
       }
 
       try {
         localStream = await navigator.mediaDevices.getUserMedia(getLowDataConstraints(withVideo));
+        localStream.getAudioTracks().forEach(function(t) { t.enabled = true; });
       } catch (err) {
         alert('Mic/Camera permission nahi mili: ' + err.message);
         return;
       }
 
       inCall = true;
+      isRinging = false;
       callPeer = activeChat;
       isVideoCall = withVideo;
       pendingCandidates = [];
+      currentCallId = Date.now() + '_' + Math.random();
 
       localVideo.srcObject = localStream;
       openCallOverlay(callPeer, withVideo, 'Calling...');
@@ -1483,20 +1648,40 @@
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
-      sendSignal({
+      const offerPayload = {
         action: 'call-offer',
+        callId: currentCallId,
         from: username,
         to: callPeer,
         isVideo: withVideo,
         sdp: offer
-      });
+      };
+
+      sendSignal(offerPayload);
+
+      if (offerRepeatInterval) clearInterval(offerRepeatInterval);
+      offerRepeatInterval = setInterval(function() {
+        if (inCall && pc && !pc.remoteDescription) {
+          sendSignal(offerPayload);
+        } else {
+          clearInterval(offerRepeatInterval);
+          offerRepeatInterval = null;
+        }
+      }, 2000);
 
       ringTimeout = setTimeout(function() {
-        if (inCall && !callTimerInterval) {
-          callStatusText.textContent = 'No answer';
-          setTimeout(function() { endCall(true); }, 1200);
+        if (inCall && !isRinging && !callTimerInterval) {
+          callStatusText.textContent = 'User offline / App band hai';
+          setTimeout(function() { endCall(true); }, 1500);
+        } else if (inCall && !callTimerInterval) {
+          ringTimeout = setTimeout(function() {
+            if (inCall && !callTimerInterval) {
+              callStatusText.textContent = 'No answer';
+              setTimeout(function() { endCall(true); }, 1200);
+            }
+          }, 23000);
         }
-      }, 35000);
+      }, 12000);
     }
 
     audioCallBtn.addEventListener('click', function() { startCall(false); });
@@ -1504,18 +1689,17 @@
 
     acceptCallBtn.addEventListener('click', async function() {
       if (!incomingOffer) return;
+      unlockAudio();
       const offerData = incomingOffer;
       incomingOffer = null;
       incomingModal.style.display = 'none';
       stopRingingSound();
-
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        alert('Mic/Camera access sirf HTTPS ya Localhost par chalta hai.');
-        return;
-      }
+      clearIncomingAlert();
+      requestCallNotifPermission();
 
       try {
         localStream = await navigator.mediaDevices.getUserMedia(getLowDataConstraints(offerData.isVideo));
+        localStream.getAudioTracks().forEach(function(t) { t.enabled = true; });
       } catch (err) {
         alert('Mic/Camera permission error: ' + err.message);
         sendSignal({ action: 'call-reject', from: username, to: offerData.from });
@@ -1550,6 +1734,7 @@
 
     rejectCallBtn.addEventListener('click', function() {
       stopRingingSound();
+      clearIncomingAlert();
       incomingModal.style.display = 'none';
       if (incomingOffer) {
         sendSignal({
@@ -1559,19 +1744,33 @@
         });
         incomingOffer = null;
       }
+      inCall = false;
       pendingCandidates = [];
     });
 
     function endCall(notifyPeer) {
-      if (notifyPeer && callPeer) {
+      const target = callPeer;
+      inCall = false;
+      isRinging = false;
+      callPeer = '';
+      incomingOffer = null;
+      currentCallId = null;
+      pendingCandidates = [];
+
+      if (notifyPeer && target) {
         sendSignal({
           action: 'call-end',
           from: username,
-          to: callPeer
+          to: target
         });
       }
 
       stopRingingSound();
+      clearIncomingAlert();
+      if (offerRepeatInterval) {
+        clearInterval(offerRepeatInterval);
+        offerRepeatInterval = null;
+      }
       if (ringTimeout) {
         clearTimeout(ringTimeout);
         ringTimeout = null;
@@ -1590,19 +1789,13 @@
       }
 
       remoteVideo.srcObject = null;
+      remoteAudio.srcObject = null;
       localVideo.srcObject = null;
       incomingModal.style.display = 'none';
       callScreen.style.display = 'none';
-
-      inCall = false;
-      callPeer = '';
-      incomingOffer = null;
-      pendingCandidates = [];
     }
 
-    hangupBtn.addEventListener('click', function() {
-      endCall(true);
-    });
+    hangupBtn.addEventListener('click', function() { endCall(true); });
 
     muteBtn.addEventListener('click', function() {
       if (!localStream) return;
@@ -1649,13 +1842,146 @@
       } catch (err) {
         alert('Camera switch nahi ho paya.');
       }
-    });
+    });// ================= REALTIME CHAT + CALL SIGNALING + ONLINE / LAST SEEN =================
 
-    // ================= REALTIME CHAT + CALL SIGNALING =================
+    async function updateMyLastSeen() {
+      if (!username) return;
+      const nowIso = new Date().toISOString();
+      userLastSeenMap[username.toLowerCase()] = nowIso;
+      if (callChannel && callChannel.state === 'joined') {
+        sendSignal({ action: 'last-seen-sync', from: username, lastSeen: nowIso });
+      }
+      await db.from('app_users').update({ last_seen: nowIso }).eq('username', username);
+    }
+
+    function initCallChannel(forceReset) {
+      if (!username) return;
+      if (callChannel && !forceReset && callChannel.state === 'joined') return;
+
+      if (callChannel) {
+        try { db.removeChannel(callChannel); } catch (e) {}
+        callChannel = null;
+      }
+
+      callChannel = db.channel('namaste-calls', {
+        config: {
+          broadcast: { self: false },
+          presence: { key: username.toLowerCase() }
+        }
+      });
+
+      callChannel
+        .on('presence', { event: 'sync' }, function() {
+          const state = callChannel.presenceState();
+          onlineUsers = new Set(Object.keys(state));
+          renderChatList();
+          updateActiveChatOnlineUI();
+        })
+        .on('presence', { event: 'leave' }, function(payload) {
+          if (payload && payload.key) {
+            userLastSeenMap[payload.key.toLowerCase()] = new Date().toISOString();
+          }
+          updateActiveChatOnlineUI();
+        })
+        .on('broadcast', { event: 'call-signal' }, async function(msg) {
+          const data = msg.payload;
+          if (!data) return;
+
+          if (data.action === 'last-seen-sync' && data.from) {
+            userLastSeenMap[data.from.toLowerCase()] = data.lastSeen;
+            updateActiveChatOnlineUI();
+            return;
+          }
+
+          if (!data.to || data.to.toLowerCase() !== username.toLowerCase()) return;
+          const senderLower = (data.from || '').toLowerCase();
+
+          if (data.action === 'call-offer') {
+            sendSignal({ action: 'call-ringing', from: username, to: data.from });
+
+            if (incomingOffer && (incomingOffer.from || '').toLowerCase() === senderLower) {
+              incomingOffer = data;
+              incomingModal.style.display = 'flex';
+              return;
+            }
+            if (inCall || incomingOffer) {
+              sendSignal({ action: 'call-busy', from: username, to: data.from });
+              return;
+            }
+            incomingOffer = data;
+            pendingCandidates = [];
+            incCallerName.textContent = data.from;
+            incAvatar.textContent = data.from.charAt(0).toUpperCase();
+            incCallType.textContent = data.isVideo
+              ? 'Incoming Video Call (Low Data)...'
+              : 'Incoming Audio Call (Low Data)...';
+            incomingModal.style.display = 'flex';
+            startIncomingRingtone();
+            triggerIncomingAlert(data.from, data.isVideo);
+          } else if (data.action === 'call-ringing') {
+            if (inCall && callPeer.toLowerCase() === senderLower && !isRinging && !callTimerInterval) {
+              isRinging = true;
+              callStatusText.textContent = 'Ringing...';
+              startOutgoingRingback();
+            }
+          } else if (data.action === 'call-answer') {
+            if (pc && callPeer.toLowerCase() === senderLower) {
+              stopRingingSound();
+              if (offerRepeatInterval) {
+                clearInterval(offerRepeatInterval);
+                offerRepeatInterval = null;
+              }
+              await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+              await flushPendingCandidates();
+              callStatusText.textContent = 'Connected';
+            }
+          } else if (data.action === 'ice-candidate') {
+            if (pc && pc.remoteDescription) {
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+              } catch (e) {}
+            } else {
+              pendingCandidates.push(data.candidate);
+            }
+          } else if (data.action === 'call-reject') {
+            if (inCall && callPeer.toLowerCase() === senderLower) {
+              inCall = false;
+              stopRingingSound();
+              callStatusText.textContent = 'Call Declined';
+              setTimeout(function() { endCall(false); }, 800);
+            }
+          } else if (data.action === 'call-busy') {
+            if (inCall && callPeer.toLowerCase() === senderLower) {
+              inCall = false;
+              stopRingingSound();
+              callStatusText.textContent = 'User is on another call';
+              setTimeout(function() { endCall(false); }, 1000);
+            }
+          } else if (data.action === 'call-end') {
+            if (
+              (inCall && callPeer.toLowerCase() === senderLower) ||
+              (incomingOffer && (incomingOffer.from || '').toLowerCase() === senderLower)
+            ) {
+              endCall(false);
+            }
+          }
+        })
+        .subscribe(async function(status) {
+          if (status === 'SUBSCRIBED') {
+            await callChannel.track({ user: username, online_at: Date.now() });
+          } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            setTimeout(function() { initCallChannel(true); }, 2000);
+          }
+        });
+    }
 
     function setupRealtime() {
-      if (channelStarted) return;
+      if (channelStarted) {
+        initCallChannel(true);
+        return;
+      }
       channelStarted = true;
+      requestCallNotifPermission();
 
       db.channel('namaste-live')
         .on(
@@ -1696,67 +2022,26 @@
         )
         .subscribe();
 
-      // Call Signaling Channel (Zero DB storage needed)
-      callChannel = db.channel('namaste-calls', {
-        config: { broadcast: { self: false } }
-      });
-
-      callChannel
-        .on('broadcast', { event: 'call-signal' }, async function(msg) {
-          const data = msg.payload;
-          if (!data || data.to !== username) return;
-
-          if (data.action === 'call-offer') {
-            if (inCall || incomingOffer) {
-              sendSignal({ action: 'call-busy', from: username, to: data.from });
-              return;
-            }
-            incomingOffer = data;
-            pendingCandidates = [];
-            incCallerName.textContent = data.from;
-            incAvatar.textContent = data.from.charAt(0).toUpperCase();
-            incCallType.textContent = data.isVideo
-              ? 'Incoming Video Call (Low Data)...'
-              : 'Incoming Audio Call (Low Data)...';
-            incomingModal.style.display = 'flex';
-            startRingingSound();
-          } else if (data.action === 'call-answer') {
-            if (pc && data.from === callPeer) {
-              await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-              await flushPendingCandidates();
-              callStatusText.textContent = 'Connected';
-            }
-          } else if (data.action === 'ice-candidate') {
-            if (pc && pc.remoteDescription) {
-              try {
-                await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
-              } catch (e) {}
-            } else {
-              pendingCandidates.push(data.candidate);
-            }
-          } else if (data.action === 'call-reject') {
-            if (inCall && data.from === callPeer) {
-              callStatusText.textContent = 'Call Declined';
-              setTimeout(function() { endCall(false); }, 1000);
-            }
-          } else if (data.action === 'call-busy') {
-            if (inCall && data.from === callPeer) {
-              callStatusText.textContent = 'User is on another call';
-              setTimeout(function() { endCall(false); }, 1200);
-            }
-          } else if (data.action === 'call-end') {
-            if ((inCall && data.from === callPeer) || (incomingOffer && data.from === incomingOffer.from)) {
-              endCall(false);
-            }
-          }
-        })
-        .subscribe();
+      initCallChannel(true);
     }
 
     document.addEventListener('visibilitychange', function() {
-      if (!document.hidden) {
+      if (!document.hidden && username) {
         markActiveChatAsSeen();
+        initCallChannel(false);
+        updateMyLastSeen();
+        loadUsers();
+      } else if (document.hidden && username) {
+        updateMyLastSeen();
       }
+    });
+
+    window.addEventListener('beforeunload', function() {
+      updateMyLastSeen();
+    });
+
+    window.addEventListener('online', function() {
+      if (username) initCallChannel(true);
     });
 
     chatForm.addEventListener('submit', async function(e) {
@@ -1766,7 +2051,6 @@
 
       sendBtn.disabled = true;
       sendBtn.textContent = '...';
-
       let imageUrl = null;
 
       try {
