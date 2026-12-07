@@ -633,6 +633,46 @@
       body.chat-open #sidebar { display: none; }
       body.chat-open #main { display: flex; }
       #back-btn { display: inline-block; }
+    }/* Floating Mini-Call Pill & PiP Button */
+    #pip-btn {
+      position: absolute;
+      top: 18px;
+      left: 16px;
+      background: #202c33;
+      color: #e9edef;
+      border: 1px solid #374852;
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #mini-call-bar {
+      display: none;
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 1200;
+      background: #005c4b;
+      border: 1px solid #00a884;
+      border-radius: 28px;
+      padding: 8px 14px;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+      cursor: pointer;
+    }
+    #mini-call-info { font-size: 13px; font-weight: 600; color: #e9edef; }
+    #mini-call-timer { font-size: 12px; color: #a7f3d0; }
+    #mini-end-btn {
+      background: #e53935;
+      color: #fff;
+      border: none;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      font-size: 13px;
+      cursor: pointer;
     }
   </style>
 </head>
@@ -732,6 +772,26 @@
     <video id="remote-video" autoplay playsinline></video>
     <audio id="remote-audio" autoplay playsinline></audio>
     <video id="local-video" autoplay playsinline muted></video>
+
+    <!-- Floating Mini-Call Pill -->
+  <div id="mini-call-bar">
+    <span id="mini-call-info">User</span>
+    <span id="mini-call-timer">00:00</span>
+    <button id="mini-end-btn" type="button" title="End Call">&#10005;</button>
+  </div>
+
+  <!-- Active Call Screen -->
+  <div id="call-screen">
+    <video id="remote-video" autoplay playsinline></video>
+    <audio id="remote-audio" autoplay playsinline></audio>
+    <video id="local-video" autoplay playsinline muted></video>
+
+    <div class="call-top-bar">
+      <button id="pip-btn" type="button">&#8601; Minimize / PiP</button>
+      <div id="call-peer-name">User</div>
+      <div id="call-status-text">Calling...</div>
+      <button id="data-saver-btn" type="button">Data Saver: ON (~24 kbps)</button>
+    </div>
 
     <div class="call-top-bar">
       <div id="call-peer-name">User</div>
@@ -2103,6 +2163,114 @@
     } else {
       showAuth();
     }
+
+// ================= BACK BUTTON PROTECTION & PICTURE-IN-PICTURE =================
+    const pipBtn = document.getElementById('pip-btn');
+    const miniCallBar = document.getElementById('mini-call-bar');
+    const miniCallInfo = document.getElementById('mini-call-info');
+    const miniCallTimer = document.getElementById('mini-call-timer');
+    const miniEndBtn = document.getElementById('mini-end-btn');
+
+    async function minimizeCallToFloating() {
+      if (!inCall) return;
+      callScreen.style.display = 'none';
+      miniCallBar.style.display = 'flex';
+      if (isVideoCall && remoteVideo.requestPictureInPicture && remoteVideo.readyState >= 2) {
+        try {
+          if (!document.pictureInPictureElement) {
+            await remoteVideo.requestPictureInPicture();
+          }
+        } catch (e) {}
+      }
+    }
+
+    pipBtn.addEventListener('click', minimizeCallToFloating);
+
+    miniCallBar.addEventListener('click', function(e) {
+      if (e.target === miniEndBtn) return;
+      callScreen.style.display = 'flex';
+      miniCallBar.style.display = 'none';
+    });
+
+    miniEndBtn.addEventListener('click', function() {
+      endCall(true);
+    });
+
+    remoteVideo.addEventListener('leavepictureinpicture', function() {
+      if (inCall) {
+        callScreen.style.display = 'flex';
+        miniCallBar.style.display = 'none';
+      }
+    });
+
+    // Home button / Swipe up karne par Auto Picture-in-Picture
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.setActionHandler('enterpictureinpicture', function() {
+          if (inCall && isVideoCall && remoteVideo.readyState >= 2 && !document.pictureInPictureElement) {
+            remoteVideo.requestPictureInPicture().catch(function() {});
+          }
+        });
+      } catch (e) {}
+    }
+
+    // Android Back button dabane par call cutne ke bajay minimize hoga
+    window.addEventListener('popstate', function() {
+      if (inCall && callScreen.style.display === 'flex') {
+        minimizeCallToFloating();
+      }
+    });
+
+    const origOpenCallOverlay = openCallOverlay;
+    openCallOverlay = function(peerName, withVideo, statusText) {
+      origOpenCallOverlay(peerName, withVideo, statusText);
+      miniCallBar.style.display = 'none';
+      miniCallInfo.textContent = peerName;
+      miniCallTimer.textContent = statusText;
+      if (!history.state || !history.state.namasteCall) {
+        history.pushState({ namasteCall: true }, '');
+      }
+    };
+
+    startCallTimer = function() {
+      stopRingingSound();
+      if (callTimerInterval) clearInterval(callTimerInterval);
+      callSeconds = 0;
+      callTimerInterval = setInterval(function() {
+        callSeconds++;
+        const mins = String(Math.floor(callSeconds / 60)).padStart(2, '0');
+        const secs = String(callSeconds % 60).padStart(2, '0');
+        const t = mins + ':' + secs;
+        callStatusText.textContent = t;
+        miniCallTimer.textContent = t;
+      }, 1000);
+    };
+
+    const origCreatePC = createPeerConnection;
+    createPeerConnection = function(targetUser) {
+      const peer = origCreatePC(targetUser);
+      peer.onconnectionstatechange = function() {
+        if (peer.connectionState === 'connected') {
+          if (ringTimeout) clearTimeout(ringTimeout);
+          if (offerRepeatInterval) clearInterval(offerRepeatInterval);
+          applyLowDataBitrate();
+          startCallTimer();
+        } else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
+          endCall(false);
+        }
+      };
+      return peer;
+    };
+
+    const origEndCall = endCall;
+    endCall = function(notifyPeer) {
+      if (document.pictureInPictureElement) {
+        document.exitPictureInPicture().catch(function() {});
+      }
+      miniCallBar.style.display = 'none';
+      origEndCall(notifyPeer);
+    };
+
   </script>
 </body>
 </html>
